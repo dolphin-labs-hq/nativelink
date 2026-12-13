@@ -411,12 +411,19 @@ async fn unsynced_store_survives_a_restart_but_not_a_reboot() -> Result<(), Erro
         experimental_unsynced: true,
         ..Default::default()
     };
-    let open = || async { Ok::<_, Error>(Store::new(FilesystemStore::<FileEntryImpl>::new(&spec).await?)) };
+    let open = || async {
+        Ok::<_, Error>(Store::new(
+            FilesystemStore::<FileEntryImpl>::new(&spec).await?,
+        ))
+    };
     open().await?.update_oneshot(digest, VALUE1.into()).await?;
     // A restart in the same boot: the blob is still served.
     let store = open().await?;
     assert_eq!(store.has(digest).await, Ok(Some(VALUE1.len() as u64)));
-    assert_eq!(store.get_part_unchunked(digest, 0, None).await?, VALUE1.as_bytes());
+    assert_eq!(
+        store.get_part_unchunked(digest, 0, None).await?,
+        VALUE1.as_bytes()
+    );
     drop(store);
     // Another boot: the store starts empty.
     let record = format!("{content_path}.boot-id");
