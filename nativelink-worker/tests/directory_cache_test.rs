@@ -1785,7 +1785,7 @@ async fn readonly_mount_patterns_select_by_wildcard() -> Result<(), Error> {
     // path of an install changes with every lockfile: only a pattern can
     // select it.
     let pattern = "buck-out/*/art/root/**/__node_modules__/*/installed".to_owned();
-    validate_paths(&[pattern.clone()])?;
+    validate_paths(core::slice::from_ref(&pattern))?;
     for invalid in ["**", "**/**", "a*/b", "a/b**", "a/***"] {
         assert!(
             validate_paths(&[invalid.to_owned()]).is_err(),
@@ -1810,7 +1810,7 @@ async fn readonly_mount_patterns_select_by_wildcard() -> Result<(), Error> {
     assert!(
         InputMounts::for_command(
             cache.clone(),
-            &[pattern.clone()],
+            core::slice::from_ref(&pattern),
             Path::new("/action"),
             &Command {
                 output_paths: vec!["buck-out/v2/art/root/apps/x/__test__/pass".into()],

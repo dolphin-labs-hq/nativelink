@@ -526,7 +526,9 @@ mod tests {
             timeout_handled_externally: false,
             active_input_leases: true,
             // The directory's name is a content hash the worker cannot know.
-            readonly_input_mounts: vec!["pkg/*/sdk".into()],
+            // `lit` refuses any action with an output inside it, which then
+            // takes the plain download: the case `experimental_mounts_only` is for.
+            readonly_input_mounts: vec!["pkg/*/sdk".into(), "lit".into()],
             directory_cache: Some(cache.clone()),
             use_namespaces:
                 nativelink_worker::running_actions_manager::UseNamespaces::YesAndMount {
@@ -563,13 +565,15 @@ mod tests {
             &mut hasher(),
         )
         .await?;
-        // (action, input has the SDK, the action's output lies inside it)
-        for (i, with_sdk, output_in_sdk) in [
-            (0, true, false),
-            (1, false, false),
-            (2, false, false),
-            (3, true, true),
+        // (action, input has the SDK, its output)
+        for (i, with_sdk, output) in [
+            (0, true, "result"),
+            (1, false, "result"),
+            (2, false, "result"),
+            (3, true, "pkg/313aacb9/sdk/result"),
+            (4, true, "lit/result"),
         ] {
+            let output_in_sdk = output.starts_with("pkg/");
             let mut directories = vec![DirectoryNode {
                 name: format!("other{i}"),
                 digest: Some(sdk.into()),
@@ -607,11 +611,6 @@ mod tests {
                 "./other1/tool"
             };
             let program = if i == 2 { "./other2/tool" } else { program };
-            let output = if output_in_sdk {
-                "pkg/313aacb9/sdk/result"
-            } else {
-                "result"
-            };
             let command = serialize_and_upload_message(
                 &Command {
                     arguments: vec![
@@ -663,7 +662,7 @@ mod tests {
                         .join("pkg/313aacb9/sdk/tool")
                         .is_file()
                 );
-            } else if with_sdk {
+            } else if with_sdk && i != 4 {
                 assert!(
                     fs::read_dir(format!("{}/pkg/313aacb9/sdk", action.get_work_directory()))
                         .await?
@@ -674,8 +673,8 @@ mod tests {
                     "a pattern-selected subtree must be left as a mount point"
                 );
             }
-            // The SDK's one entry: an action with nothing selected takes the
-            // ordinary download, never a whole-root entry of its own.
+            // The SDK's one entry: an action the mounts do not apply to takes
+            // the ordinary download, never a whole-root entry of its own.
             assert_eq!(cache.stats().await.entries, 1, "action {i}");
             let result = action
                 .clone()
