@@ -553,7 +553,10 @@ mod tests {
         .await?;
         let hashed = serialize_and_upload_message(
             &Directory {
-                directories: vec![DirectoryNode { name: "sdk".into(), digest: Some(sdk.into()) }],
+                directories: vec![DirectoryNode {
+                    name: "sdk".into(),
+                    digest: Some(sdk.into()),
+                }],
                 ..Default::default()
             },
             cas.as_pin(),
@@ -578,15 +581,25 @@ mod tests {
                     &mut hasher(),
                 )
                 .await?;
-                directories.push(DirectoryNode { name: "pkg".into(), digest: Some(pkg.into()) });
+                directories.push(DirectoryNode {
+                    name: "pkg".into(),
+                    digest: Some(pkg.into()),
+                });
             }
             let input = serialize_and_upload_message(
-                &Directory { directories, ..Default::default() },
+                &Directory {
+                    directories,
+                    ..Default::default()
+                },
                 cas.as_pin(),
                 &mut hasher(),
             )
             .await?;
-            let program = if with_sdk { "./pkg/313aacb9/sdk/tool" } else { "./other1/tool" };
+            let program = if with_sdk {
+                "./pkg/313aacb9/sdk/tool"
+            } else {
+                "./other1/tool"
+            };
             let program = if i == 2 { "./other2/tool" } else { program };
             let command = serialize_and_upload_message(
                 &Command {

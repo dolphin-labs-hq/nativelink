@@ -1787,7 +1787,10 @@ async fn readonly_mount_patterns_select_by_wildcard() -> Result<(), Error> {
     let paths = vec!["buck-out/*/art/root/**/__node_modules__/*/installed".to_owned()];
     validate_paths(&paths)?;
     for invalid in ["**", "**/**", "a*/b", "a/b**", "a/***"] {
-        assert!(validate_paths(&[invalid.to_owned()]).is_err(), "{invalid:?}");
+        assert!(
+            validate_paths(&[invalid.to_owned()]).is_err(),
+            "{invalid:?}"
+        );
     }
     // Literal paths keep their rule; wildcard paths may nest (the outer wins).
     assert!(validate_paths(&["a/*".into(), "a/*".into()]).is_err());
@@ -1834,7 +1837,8 @@ async fn readonly_mount_patterns_select_by_wildcard() -> Result<(), Error> {
         );
     }
     assert!(!eligible(Command {
-        working_directory: "buck-out/v2/art/root/web/__node_modules__/ab/installed/node_modules".into(),
+        working_directory: "buck-out/v2/art/root/web/__node_modules__/ab/installed/node_modules"
+            .into(),
         ..Default::default()
     }));
     Ok(())
@@ -1855,19 +1859,48 @@ async fn mount_pattern_selection_reads_only_the_way_down() -> Result<(), Error> 
         directories: vec![node("node_modules", &ProtoDirectory::default())],
         ..Default::default()
     };
-    let hashed = ProtoDirectory { directories: vec![node("installed", &install)], ..Default::default() };
-    let nm = ProtoDirectory { directories: vec![node("313aacb9", &hashed)], ..Default::default() };
-    let app = ProtoDirectory { directories: vec![node("__node_modules__", &nm)], ..Default::default() };
-    let apps = ProtoDirectory { directories: vec![node("x", &app)], ..Default::default() };
-    let art_root = ProtoDirectory { directories: vec![node("apps", &apps)], ..Default::default() };
-    let art = ProtoDirectory { directories: vec![node("root", &art_root)], ..Default::default() };
-    let iso = ProtoDirectory { directories: vec![node("art", &art)], ..Default::default() };
-    let buck_out = ProtoDirectory { directories: vec![node("v2", &iso)], ..Default::default() };
-    let root = ProtoDirectory {
-        directories: vec![node("buck-out", &buck_out), node("src", &ProtoDirectory::default())],
+    let hashed = ProtoDirectory {
+        directories: vec![node("installed", &install)],
         ..Default::default()
     };
-    for directory in [&root, &buck_out, &iso, &art, &art_root, &apps, &app, &nm, &hashed] {
+    let nm = ProtoDirectory {
+        directories: vec![node("313aacb9", &hashed)],
+        ..Default::default()
+    };
+    let app = ProtoDirectory {
+        directories: vec![node("__node_modules__", &nm)],
+        ..Default::default()
+    };
+    let apps = ProtoDirectory {
+        directories: vec![node("x", &app)],
+        ..Default::default()
+    };
+    let art_root = ProtoDirectory {
+        directories: vec![node("apps", &apps)],
+        ..Default::default()
+    };
+    let art = ProtoDirectory {
+        directories: vec![node("root", &art_root)],
+        ..Default::default()
+    };
+    let iso = ProtoDirectory {
+        directories: vec![node("art", &art)],
+        ..Default::default()
+    };
+    let buck_out = ProtoDirectory {
+        directories: vec![node("v2", &iso)],
+        ..Default::default()
+    };
+    let root = ProtoDirectory {
+        directories: vec![
+            node("buck-out", &buck_out),
+            node("src", &ProtoDirectory::default()),
+        ],
+        ..Default::default()
+    };
+    for directory in [
+        &root, &buck_out, &iso, &art, &art_root, &apps, &app, &nm, &hashed,
+    ] {
         store
             .update_oneshot(proto_digest(directory), directory.encode_to_vec().into())
             .await?;
