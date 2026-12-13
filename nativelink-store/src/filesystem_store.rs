@@ -1213,6 +1213,11 @@ async fn empty_unless_same_boot(content_path: &str) -> Result<(), Error> {
         }
         if let Some(current) = current {
             let temp = format!("{record}.tmp");
+            if let Some(parent) = std::path::Path::new(&record).parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    Error::from(err).append(format!("Creating the directory of {record}"))
+                })?;
+            }
             std::fs::write(&temp, &current)
                 .and_then(|()| std::fs::rename(&temp, &record))
                 .map_err(|err| Error::from(err).append(format!("Recording the boot in {record}")))?;

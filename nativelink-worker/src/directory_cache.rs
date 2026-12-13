@@ -541,6 +541,12 @@ impl DirectoryCache {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Whether this cache serves read-only input mounts alone, never whole
+    /// input roots (`experimental_mounts_only`).
+    pub const fn mounts_only(&self) -> bool {
+        self.config.experimental_mounts_only
+    }
+
     /// Gets or creates a directory in the cache, then hardlinks it to the destination
     ///
     /// # Arguments
@@ -551,12 +557,6 @@ impl DirectoryCache {
     /// * `Ok(true)` - Cache hit (directory was hardlinked)
     /// * `Ok(false)` - Cache miss (directory was constructed)
     /// * `Err` - Error during construction or hardlinking
-    /// Whether this cache serves read-only input mounts alone, never whole
-    /// input roots (`experimental_mounts_only`).
-    pub const fn mounts_only(&self) -> bool {
-        self.config.experimental_mounts_only
-    }
-
     pub async fn get_or_create(&self, digest: DigestInfo, dest_path: &Path) -> Result<bool, Error> {
         self.get_or_create_with_lease(digest, dest_path, None).await
     }
