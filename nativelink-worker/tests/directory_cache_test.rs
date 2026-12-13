@@ -1909,7 +1909,10 @@ async fn mount_pattern_selection_reads_only_the_way_down() -> Result<(), Error> 
     let cas = make_cas_store(store).await;
     for (path, expected) in [
         ("buck-out/*/art/root/**/__node_modules__/*/installed", true),
-        ("buck-out/*/art/root/apps/*/__node_modules__/*/installed", true),
+        (
+            "buck-out/*/art/root/apps/*/__node_modules__/*/installed",
+            true,
+        ),
         ("**/installed", true),
         ("buck-out/*/art/root/**/__node_modules__/*/missing", false),
         ("buck-out/*/art/root/*/__node_modules__/*/installed", false),
