@@ -563,7 +563,13 @@ mod tests {
             &mut hasher(),
         )
         .await?;
-        for (i, with_sdk) in [(0, true), (1, false), (2, false)] {
+        // (action, input has the SDK, the action's output lies inside it)
+        for (i, with_sdk, output_in_sdk) in [
+            (0, true, false),
+            (1, false, false),
+            (2, false, false),
+            (3, true, true),
+        ] {
             let mut directories = vec![DirectoryNode {
                 name: format!("other{i}"),
                 digest: Some(sdk.into()),
@@ -601,14 +607,23 @@ mod tests {
                 "./other1/tool"
             };
             let program = if i == 2 { "./other2/tool" } else { program };
+            let output = if output_in_sdk {
+                "pkg/313aacb9/sdk/result"
+            } else {
+                "result"
+            };
             let command = serialize_and_upload_message(
                 &Command {
-                    arguments: vec!["/bin/sh".into(), "-c".into(), format!("{program} > result")],
+                    arguments: vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        format!("{program} > {output}"),
+                    ],
                     environment_variables: vec![EnvironmentVariable {
                         name: "PATH".into(),
                         value: env::var("PATH").unwrap(),
                     }],
-                    output_paths: vec!["result".into()],
+                    output_paths: vec![output.into()],
                     ..Default::default()
                 },
                 cas.as_pin(),
@@ -641,7 +656,14 @@ mod tests {
                 .await?
                 .prepare_action()
                 .await?;
-            if with_sdk {
+            if output_in_sdk {
+                // The match holds an output, so it is materialized, never mounted.
+                assert!(
+                    PathBuf::from(action.get_work_directory())
+                        .join("pkg/313aacb9/sdk/tool")
+                        .is_file()
+                );
+            } else if with_sdk {
                 assert!(
                     fs::read_dir(format!("{}/pkg/313aacb9/sdk", action.get_work_directory()))
                         .await?

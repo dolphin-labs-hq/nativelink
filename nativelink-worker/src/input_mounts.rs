@@ -31,6 +31,11 @@ pub struct InputMounts {
     cache: Arc<DirectoryCache>,
     patterns: Vec<Pattern>,
     root: PathBuf,
+    /// The command's working directory and outputs, relative to the input
+    /// root: a selected directory holding either, or inside either, is
+    /// materialized instead of mounted.
+    cwd: PathBuf,
+    outputs: Vec<PathBuf>,
     prepared: Mutex<Vec<(PathBuf, PreparedDirectory)>>,
 }
 
@@ -84,35 +89,6 @@ impl Pattern {
         go(&self.0, path)
     }
 
-    /// Whether `path` is, or is an ancestor of, a directory this pattern
-    /// could select.
-    fn could_extend(&self, path: &[&str]) -> bool {
-        fn go(parts: &[Part], path: &[&str]) -> bool {
-            match (parts.first(), path.first()) {
-                (_, None) => true,
-                (None, Some(_)) => false,
-                (Some(Part::Any), Some(_)) => go(&parts[1..], path) || go(parts, &path[1..]),
-                (Some(Part::One), Some(_)) => go(&parts[1..], &path[1..]),
-                (Some(Part::Name(name)), Some(component)) => {
-                    name == component && go(&parts[1..], &path[1..])
-                }
-            }
-        }
-        go(&self.0, path)
-    }
-
-    /// Whether `path` is inside, equal to, or an ancestor of a directory this
-    /// pattern could select. For a literal pattern this is `paths_overlap`.
-    fn overlaps(&self, path: &Path) -> bool {
-        let components = components(path);
-        self.could_extend(&components) || (1..=components.len()).any(|n| self.matches(&components[..n]))
-    }
-
-    /// Whether `path` lies inside (or is) a directory this pattern selects.
-    fn contains(&self, path: &Path) -> bool {
-        let components = components(path);
-        (1..=components.len()).any(|n| self.matches(&components[..n]))
-    }
 }
 
 fn components(path: &Path) -> Vec<&str> {
@@ -167,11 +143,11 @@ pub async fn has_mountable_inputs(
     paths: &[String],
     lease: Option<&dyn DigestLease>,
 ) -> Result<bool, Error> {
-    for path in paths {
-        let pattern = Pattern::parse(path);
-        if !pattern.is_literal() && find_match(cas_store, root_digest, &pattern.0, lease).await? {
-            return Ok(true);
-        }
+    // A wildcard path is matched by the input walk itself (`prepare`), which
+    // reads every directory outside a match anyway; searching for it here
+    // would read the whole tree a second time, inside matches included.
+    if paths.iter().any(|path| !Pattern::parse(path).is_literal()) {
+        return Ok(true);
     }
     'target: for path in paths.iter().filter(|path| Pattern::parse(path).is_literal()) {
         let mut digest = root_digest;
@@ -196,45 +172,6 @@ pub async fn has_mountable_inputs(
         return Ok(true);
     }
     Ok(false)
-}
-
-/// Whether the tree at `digest` holds a directory `parts` selects, reading
-/// only the directories on the way: none inside a match, and none whose path
-/// the pattern cannot extend.
-fn find_match<'a>(
-    cas_store: &'a FastSlowStore,
-    digest: DigestInfo,
-    parts: &'a [Part],
-    lease: Option<&'a dyn DigestLease>,
-) -> futures::future::BoxFuture<'a, Result<bool, Error>> {
-    Box::pin(async move {
-        let Some(first) = parts.first() else {
-            return Ok(true);
-        };
-        if *first == Part::Any && find_match(cas_store, digest, &parts[1..], lease).await? {
-            return Ok(true);
-        }
-        if let Some(lease) = lease {
-            lease.acquire(&digest);
-        }
-        let directory = get_and_decode_digest::<Directory>(cas_store, digest.into()).await?;
-        for child in &directory.directories {
-            let rest = match first {
-                Part::Name(name) if *name != child.name => continue,
-                Part::Name(_) | Part::One => &parts[1..],
-                Part::Any => parts,
-            };
-            let child_digest: DigestInfo = child
-                .digest
-                .as_ref()
-                .err_tip(|| "Missing input directory digest")?
-                .try_into()?;
-            if find_match(cas_store, child_digest, rest, lease).await? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    })
 }
 
 fn is_canonical_relative(path: &str) -> bool {
@@ -286,9 +223,15 @@ impl InputMounts {
             return None;
         }
         let patterns: Vec<Pattern> = paths.iter().map(|path| Pattern::parse(path)).collect();
-        if patterns.iter().any(|pattern| pattern.contains(Path::new(cwd))) {
+        let literals: Vec<&String> = paths
+            .iter()
+            .zip(&patterns)
+            .filter_map(|(path, pattern)| pattern.is_literal().then_some(path))
+            .collect();
+        if literals.iter().any(|path| Path::new(cwd).starts_with(path)) {
             return None;
         }
+        let mut outputs = Vec::new();
         for output in command
             .output_paths
             .iter()
@@ -297,14 +240,20 @@ impl InputMounts {
         {
             // Empty output paths designate the whole working directory.
             let output = resolve_output(cwd, output)?;
-            if patterns.iter().any(|pattern| pattern.overlaps(&output)) {
+            if literals
+                .iter()
+                .any(|path| paths_overlap(&output, Path::new(path)))
+            {
                 return None;
             }
+            outputs.push(output);
         }
         Some(Arc::new(Self {
             cache,
             patterns,
             root: root.to_owned(),
+            cwd: PathBuf::from(cwd),
+            outputs,
             prepared: Mutex::new(Vec::new()),
         }))
     }
@@ -321,8 +270,22 @@ impl InputMounts {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return Ok(false);
         };
-        let relative = components(relative);
-        if !self.patterns.iter().any(|pattern| pattern.matches(&relative)) {
+        if !self
+            .patterns
+            .iter()
+            .any(|pattern| pattern.matches(&components(relative)))
+        {
+            return Ok(false);
+        }
+        // A wildcard's match is known only here: one that holds the working
+        // directory or an output, or lies inside an output, is materialized
+        // (the output collector cannot see the child's private mounts).
+        if self.cwd.starts_with(relative)
+            || self
+                .outputs
+                .iter()
+                .any(|output| paths_overlap(output, relative))
+        {
             return Ok(false);
         }
         let directory = self.cache.prepare_for_mount(digest, lease).await?;
