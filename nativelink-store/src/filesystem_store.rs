@@ -1181,6 +1181,47 @@ async fn add_files_to_cache<Fe: FileEntry>(
     )?))
 }
 
+/// The kernel's boot id, or `None` where there is none to read.
+fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+}
+
+/// For [`FilesystemSpec::experimental_unsynced`]: keeps `content_path` only if
+/// it was written during this boot, as `{content_path}.boot-id` records, and
+/// empties it otherwise; then records this boot. Unsynced blobs survive a
+/// process restart (the page cache does), never a machine crash.
+async fn empty_unless_same_boot(content_path: &str) -> Result<(), Error> {
+    let content_path = content_path.to_owned();
+    fs::call_with_permit(move |_| {
+        let record = format!("{content_path}.boot-id");
+        let current = boot_id();
+        let recorded = std::fs::read_to_string(&record).ok();
+        let same_boot = current.is_some() && recorded.as_deref().map(str::trim) == current.as_deref();
+        if !same_boot {
+            match std::fs::remove_dir_all(&content_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(Error::from(err)
+                        .append(format!("Emptying unsynced content path {content_path}")));
+                }
+            }
+            info!(%content_path, "Emptied an unsynced store written before this boot");
+        }
+        if let Some(current) = current {
+            let temp = format!("{record}.tmp");
+            std::fs::write(&temp, &current)
+                .and_then(|()| std::fs::rename(&temp, &record))
+                .map_err(|err| Error::from(err).append(format!("Recording the boot in {record}")))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn prune_temp_path(temp_path: &str) -> Result<(), Error> {
     async fn prune_temp_inner(temp_path: &str, subpath: &str) -> Result<(), Error> {
         let (_permit, dir_handle) = match fs::read_dir(format!("{temp_path}/{subpath}")).await {
@@ -1407,6 +1448,8 @@ pub struct FilesystemStore<Fe: FileEntry = FileEntryImpl> {
     /// See [`FilesystemSpec::evict_page_cache`]. When false (the default) the
     /// per-blob `posix_fadvise(DONTNEED)` calls are skipped.
     evict_page_cache: bool,
+    /// See [`FilesystemSpec::experimental_unsynced`]: no blob is synced.
+    unsynced: bool,
     weak_self: Weak<Self>,
     rename_fn: fn(&OsStr, &OsStr) -> Result<(), std::io::Error>,
     /// Limits concurrent write operations to prevent disk I/O saturation.
@@ -1463,6 +1506,10 @@ impl<Fe: FileEntry> FilesystemStore<Fe> {
         let empty_policy = nativelink_config::stores::EvictionPolicy::default();
         let eviction_policy = spec.eviction_policy.as_ref().unwrap_or(&empty_policy);
         let evicting_map = Arc::new(EvictingMap::new(eviction_policy, now));
+
+        if spec.experimental_unsynced {
+            empty_unless_same_boot(&spec.content_path).await?;
+        }
 
         // Create the generation-aware temp and content directories.
 
@@ -1553,6 +1600,7 @@ impl<Fe: FileEntry> FilesystemStore<Fe> {
             block_size,
             read_buffer_size,
             evict_page_cache: spec.evict_page_cache,
+            unsynced: spec.experimental_unsynced,
             weak_self: weak_self.clone(),
             rename_fn,
             next_generation: AtomicU64::new(next_generation.inner()),
@@ -1874,6 +1922,7 @@ impl<Fe: FileEntry> FilesystemStore<Fe> {
         // writable fd opened by `copy` is fully closed before the `rename`
         // publishes the inode, so no reachable hardlink of the variant ever has
         // an open writer.
+        let unsynced = self.unsynced;
         spawn_blocking!(
             "filesystem_store_executable_variant",
             move || -> Result<ExecutableSource, Error> {
@@ -1920,8 +1969,11 @@ impl<Fe: FileEntry> FilesystemStore<Fe> {
                 };
                 #[cfg(not(target_os = "macos"))]
                 let flush_result = f.sync_all();
-                flush_result
-                    .map_err(|e| make_err!(Code::Internal, "executable-variant fsync: {e:?}"))?;
+                if !unsynced {
+                    flush_result.map_err(|e| {
+                        make_err!(Code::Internal, "executable-variant fsync: {e:?}")
+                    })?;
+                }
                 drop(f);
                 let source = if main_executable {
                     ExecutableSource::Private(private_path)
@@ -2113,6 +2165,9 @@ impl<Fe: FileEntry> FilesystemStore<Fe> {
     /// via [`FlushCoalescer`]. Other platforms get their journal's group
     /// commit for free and keep plain `sync_all`.
     async fn flush_durably(&self, file: &FileSlot) -> Result<(), Error> {
+        if self.unsynced {
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         {
             use std::os::fd::AsRawFd;

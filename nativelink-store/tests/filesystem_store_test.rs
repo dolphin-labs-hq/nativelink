@@ -394,6 +394,42 @@ async fn evict_page_cache_defaults_off_and_round_trips_when_on() -> Result<(), E
     Ok(())
 }
 
+/// An unsynced store keeps its blobs across a restart in the same boot, and
+/// empties itself when its record names another boot (or is missing), since a
+/// machine crash may have lost blobs that were never synced.
+#[cfg(target_os = "linux")]
+#[nativelink_test]
+async fn unsynced_store_survives_a_restart_but_not_a_reboot() -> Result<(), Error> {
+    let digest = DigestInfo::try_new(HASH1, VALUE1.len())?;
+    let content_path = make_temp_path("content_path");
+    let temp_path = make_temp_path("temp_path");
+    let spec = FilesystemSpec {
+        content_path: content_path.clone(),
+        temp_path,
+        eviction_policy: None,
+        block_size: 1,
+        experimental_unsynced: true,
+        ..Default::default()
+    };
+    let open = || async { Ok::<_, Error>(Store::new(FilesystemStore::<FileEntryImpl>::new(&spec).await?)) };
+    open().await?.update_oneshot(digest, VALUE1.into()).await?;
+    // A restart in the same boot: the blob is still served.
+    let store = open().await?;
+    assert_eq!(store.has(digest).await, Ok(Some(VALUE1.len() as u64)));
+    assert_eq!(store.get_part_unchunked(digest, 0, None).await?, VALUE1.as_bytes());
+    drop(store);
+    // Another boot: the store starts empty.
+    let record = format!("{content_path}.boot-id");
+    std::fs::write(&record, "an-earlier-boot").map_err(Error::from)?;
+    assert_eq!(open().await?.has(digest).await, Ok(None));
+    // A store with no record (written synced, or by an older version) is
+    // emptied too the first time it opens unsynced.
+    open().await?.update_oneshot(digest, VALUE1.into()).await?;
+    std::fs::remove_file(&record).map_err(Error::from)?;
+    assert_eq!(open().await?.has(digest).await, Ok(None));
+    Ok(())
+}
+
 #[nativelink_test]
 async fn valid_results_after_shutdown_test() -> Result<(), Error> {
     let digest = DigestInfo::try_new(HASH1, VALUE1.len())?;

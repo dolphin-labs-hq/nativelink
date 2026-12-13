@@ -929,6 +929,25 @@ pub struct FilesystemSpec {
     /// Default: false
     #[serde(default)]
     pub evict_page_cache: bool,
+
+    /// Optional and experimental, for a cache in front of a durable store,
+    /// such as a worker's fast tier: never `fsync` a written blob. Each sync
+    /// waits on the device, and a cold input tree of thousands of small blobs
+    /// pays one per blob (on network block storage, seconds per action).
+    ///
+    /// A blob still reaches `content_path` only by a rename after its write
+    /// completed, and the page cache outlives the process, so a process
+    /// restart keeps the cache whole. Only a machine crash can lose unsynced
+    /// data, so the store records the kernel's boot id beside `content_path`
+    /// (`{content_path}.boot-id`) and empties `content_path` on startup under
+    /// any other boot, or with no record. Outside Linux there is no boot id,
+    /// and the store empties `content_path` on every startup.
+    ///
+    /// Turning this off again requires an empty `content_path`.
+    ///
+    /// Default: false (every blob is synced before it is published)
+    #[serde(default)]
+    pub experimental_unsynced: bool,
 }
 
 // NetApp ONTAP S3 Spec
