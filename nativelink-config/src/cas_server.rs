@@ -2062,6 +2062,10 @@ pub struct LocalWorkerConfig {
     pub isolate_tmp: Option<bool>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off switches of one cache; a nested struct per flag would not read better"
+)]
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "dev-schema", derive(JsonSchema))]

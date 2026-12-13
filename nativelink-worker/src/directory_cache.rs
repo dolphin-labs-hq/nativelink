@@ -88,6 +88,10 @@ fn unix_nanos_now() -> u64 {
 }
 
 /// Configuration for the directory cache
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off switches of one cache; a nested struct per flag would not read better"
+)]
 #[derive(Debug, Clone)]
 pub struct DirectoryCacheConfig {
     /// Maximum number of cached directories

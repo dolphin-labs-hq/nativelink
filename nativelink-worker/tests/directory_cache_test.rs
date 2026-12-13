@@ -1907,12 +1907,19 @@ async fn mount_pattern_selection_reads_only_the_way_down() -> Result<(), Error> 
     }
     let digest = proto_digest(&root);
     let cas = make_cas_store(store).await;
-    let found = |path: &str| has_mountable_inputs(&cas, digest, &[path.to_owned()], None);
-    assert!(found("buck-out/*/art/root/**/__node_modules__/*/installed").await?);
-    assert!(found("buck-out/*/art/root/apps/*/__node_modules__/*/installed").await?);
-    assert!(found("**/installed").await?);
-    assert!(!found("buck-out/*/art/root/**/__node_modules__/*/missing").await?);
-    assert!(!found("buck-out/*/art/root/*/__node_modules__/*/installed").await?);
+    for (path, expected) in [
+        ("buck-out/*/art/root/**/__node_modules__/*/installed", true),
+        ("buck-out/*/art/root/apps/*/__node_modules__/*/installed", true),
+        ("**/installed", true),
+        ("buck-out/*/art/root/**/__node_modules__/*/missing", false),
+        ("buck-out/*/art/root/*/__node_modules__/*/installed", false),
+    ] {
+        assert_eq!(
+            has_mountable_inputs(&cas, digest, &[path.to_owned()], None).await?,
+            expected,
+            "{path}"
+        );
+    }
     Ok(())
 }
 
