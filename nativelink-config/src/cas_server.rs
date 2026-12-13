@@ -2109,6 +2109,17 @@ pub struct DirectoryCacheConfig {
     /// Default: false (only root directories are cached; existing behavior)
     #[serde(default)]
     pub experimental_subtree_caching: bool,
+    /// Optional and experimental: use the cache only as the source of
+    /// `experimental_readonly_input_mounts`, never to materialize an action's
+    /// whole input root. A whole-root entry is keyed by the root's digest, so
+    /// any changed input misses it and pays a construction pass plus a second
+    /// hardlink walk; where most actions change some input, the ordinary
+    /// download (one hardlink pass from the CAS) is faster. With this set, an
+    /// action without a selected subtree takes the ordinary download.
+    ///
+    /// Default: false (the cache also serves whole input roots)
+    #[serde(default)]
+    pub experimental_mounts_only: bool,
 
     /// Maximum number of concurrent slow-store fetches across ALL directory
     /// constructions of this cache. This bound protects backing stores from

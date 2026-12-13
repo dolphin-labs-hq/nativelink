@@ -3555,8 +3555,13 @@ impl RunningActionImpl {
         };
         let input_mounts = self.state.lock().input_mounts.clone();
         if input_mounts.is_none() {
+            // A cache kept for mounts alone never takes a whole input root.
+            let whole_root_cache = manager
+                .directory_cache
+                .clone()
+                .filter(|cache| !cache.mounts_only());
             return prepare_action_inputs_with_lease(
-                &manager.directory_cache,
+                &whole_root_cache,
                 &manager.cas_store,
                 filesystem_store,
                 &self.action_info.input_root_digest,

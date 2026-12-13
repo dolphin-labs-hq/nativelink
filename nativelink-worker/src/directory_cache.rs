@@ -102,6 +102,9 @@ pub struct DirectoryCacheConfig {
     /// multiply the entry count, so `max_entries` should be raised when
     /// enabling this. Default: false (root-only caching, existing behavior).
     pub experimental_subtree_caching: bool,
+    /// Serve only read-only input mounts, never whole input roots
+    /// (`nativelink_config::cas_server::DirectoryCacheConfig::experimental_mounts_only`).
+    pub experimental_mounts_only: bool,
     /// Maximum number of concurrent slow-store fetches across ALL directory
     /// constructions of this cache. Permits are held only across leaf I/O
     /// (directory-proto fetches, blob fetches/populates) and never across
@@ -140,6 +143,7 @@ impl Default for DirectoryCacheConfig {
             max_size_bytes: 10 * 1024 * 1024 * 1024, // 10 GB
             cache_root: std::env::temp_dir().join("nativelink_directory_cache"),
             experimental_subtree_caching: false,
+            experimental_mounts_only: false,
             max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
             experimental_get_tree_prefetch: false,
             experimental_clone_executables: false,
@@ -543,6 +547,12 @@ impl DirectoryCache {
     /// * `Ok(true)` - Cache hit (directory was hardlinked)
     /// * `Ok(false)` - Cache miss (directory was constructed)
     /// * `Err` - Error during construction or hardlinking
+    /// Whether this cache serves read-only input mounts alone, never whole
+    /// input roots (`experimental_mounts_only`).
+    pub const fn mounts_only(&self) -> bool {
+        self.config.experimental_mounts_only
+    }
+
     pub async fn get_or_create(&self, digest: DigestInfo, dest_path: &Path) -> Result<bool, Error> {
         self.get_or_create_with_lease(digest, dest_path, None).await
     }

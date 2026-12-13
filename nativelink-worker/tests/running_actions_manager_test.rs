@@ -484,6 +484,184 @@ mod tests {
         Ok(())
     }
 
+    #[nativelink_test]
+    async fn readonly_mount_pattern_and_mounts_only_cache() -> Result<(), Error> {
+        if !namespace_utils::namespaces_supported(true, true) {
+            assert!(
+                env::var_os("NATIVELINK_REQUIRE_MOUNT_TESTS").is_none(),
+                "mount namespaces required by NATIVELINK_REQUIRE_MOUNT_TESTS"
+            );
+            eprintln!("SKIP: mount namespaces unavailable");
+            return Ok(());
+        }
+        let (_fast, _slow, cas, _ac) = setup_stores().await?;
+        let root = make_temp_path("readonly_pattern_actions");
+        fs::create_dir_all(&root).await?;
+        let cache = Arc::new(
+            DirectoryCache::new(
+                DirectoryCacheConfig {
+                    cache_root: PathBuf::from(&root).join("cache"),
+                    experimental_mounts_only: true,
+                    ..Default::default()
+                },
+                cas.clone(),
+            )
+            .await?,
+        );
+        let manager = Arc::new(RunningActionsManagerImpl::new(RunningActionsManagerArgs {
+            root_action_directory: root.clone(),
+            execution_configuration: ExecutionConfiguration::default(),
+            cas_store: cas.clone(),
+            ac_store: None,
+            historical_store: Store::new(cas.clone()),
+            upload_action_result_config: &UploadActionResultConfig {
+                upload_ac_results_strategy: UploadCacheResultsStrategy::Never,
+                ..Default::default()
+            },
+            max_action_timeout: Duration::from_secs(30),
+            max_upload_timeout: Duration::from_secs(30),
+            max_download_timeout: Duration::from_secs(30),
+            max_cleanup_wait: Duration::from_secs(30),
+            max_cleanup_backoff: Duration::from_millis(10),
+            timeout_handled_externally: false,
+            active_input_leases: true,
+            // The directory's name is a content hash the worker cannot know.
+            readonly_input_mounts: vec!["pkg/*/sdk".into()],
+            directory_cache: Some(cache.clone()),
+            use_namespaces:
+                nativelink_worker::running_actions_manager::UseNamespaces::YesAndMount {
+                    isolate_tmp: true,
+                },
+        })?);
+        let hasher = || DigestHasherFunc::Sha256.hasher();
+        let tool = Bytes::from_static(b"#!/bin/sh\nprintf sdk-content");
+        let tool_digest = compute_buf_digest(&tool, &mut hasher());
+        cas.as_ref().update_oneshot(tool_digest, tool).await?;
+        let sdk = serialize_and_upload_message(
+            &Directory {
+                files: vec![FileNode {
+                    name: "tool".into(),
+                    digest: Some(tool_digest.into()),
+                    is_executable: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            cas.as_pin(),
+            &mut hasher(),
+        )
+        .await?;
+        let hashed = serialize_and_upload_message(
+            &Directory {
+                directories: vec![DirectoryNode { name: "sdk".into(), digest: Some(sdk.into()) }],
+                ..Default::default()
+            },
+            cas.as_pin(),
+            &mut hasher(),
+        )
+        .await?;
+        for (i, with_sdk) in [(0, true), (1, false), (2, false)] {
+            let mut directories = vec![DirectoryNode {
+                name: format!("other{i}"),
+                digest: Some(sdk.into()),
+            }];
+            if with_sdk {
+                let pkg = serialize_and_upload_message(
+                    &Directory {
+                        directories: vec![DirectoryNode {
+                            name: "313aacb9".into(),
+                            digest: Some(hashed.into()),
+                        }],
+                        ..Default::default()
+                    },
+                    cas.as_pin(),
+                    &mut hasher(),
+                )
+                .await?;
+                directories.push(DirectoryNode { name: "pkg".into(), digest: Some(pkg.into()) });
+            }
+            let input = serialize_and_upload_message(
+                &Directory { directories, ..Default::default() },
+                cas.as_pin(),
+                &mut hasher(),
+            )
+            .await?;
+            let program = if with_sdk { "./pkg/313aacb9/sdk/tool" } else { "./other1/tool" };
+            let program = if i == 2 { "./other2/tool" } else { program };
+            let command = serialize_and_upload_message(
+                &Command {
+                    arguments: vec!["/bin/sh".into(), "-c".into(), format!("{program} > result")],
+                    environment_variables: vec![EnvironmentVariable {
+                        name: "PATH".into(),
+                        value: env::var("PATH").unwrap(),
+                    }],
+                    output_paths: vec!["result".into()],
+                    ..Default::default()
+                },
+                cas.as_pin(),
+                &mut hasher(),
+            )
+            .await?;
+            let action_digest = serialize_and_upload_message(
+                &Action {
+                    command_digest: Some(command.into()),
+                    input_root_digest: Some(input.into()),
+                    ..Default::default()
+                },
+                cas.as_pin(),
+                &mut hasher(),
+            )
+            .await?;
+            let action = manager
+                .create_and_add_action(
+                    "test-worker".into(),
+                    StartExecute {
+                        execute_request: Some(ExecuteRequest {
+                            action_digest: Some(action_digest.into()),
+                            digest_function: ProtoDigestFunction::Sha256.into(),
+                            ..Default::default()
+                        }),
+                        operation_id: OperationId::default().to_string(),
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .prepare_action()
+                .await?;
+            if with_sdk {
+                assert!(
+                    fs::read_dir(format!("{}/pkg/313aacb9/sdk", action.get_work_directory()))
+                        .await?
+                        .as_mut()
+                        .next_entry()
+                        .await?
+                        .is_none(),
+                    "a pattern-selected subtree must be left as a mount point"
+                );
+            }
+            // The SDK's one entry: an action with nothing selected takes the
+            // ordinary download, never a whole-root entry of its own.
+            assert_eq!(cache.stats().await.entries, 1, "action {i}");
+            let result = action
+                .clone()
+                .execute()
+                .await?
+                .upload_results()
+                .await?
+                .get_finished_result()
+                .await?;
+            assert_eq!(result.exit_code, 0, "action {i}");
+            let output = cas
+                .as_ref()
+                .get_part_unchunked(result.output_files[0].digest, 0, None)
+                .await?;
+            assert_eq!(output.as_ref(), b"sdk-content");
+            action.cleanup().await?;
+        }
+        fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
     const NOW_TIME: u64 = 10000;
 
     fn make_system_time(add_time: u64) -> SystemTime {

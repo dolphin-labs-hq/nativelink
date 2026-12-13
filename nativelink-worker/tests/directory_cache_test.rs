@@ -1778,6 +1778,112 @@ async fn readonly_mount_paths_and_output_fallback() -> Result<(), Error> {
 }
 
 #[nativelink_test]
+async fn readonly_mount_patterns_select_by_wildcard() -> Result<(), Error> {
+    use nativelink_proto::build::bazel::remote::execution::v2::Command;
+    use nativelink_worker::input_mounts::{InputMounts, validate_paths};
+    // Buck2 names an output by its content hash in a consumer's inputs, so the
+    // path of an install changes with every lockfile: only a pattern can
+    // select it.
+    let paths = vec!["buck-out/*/art/root/**/__node_modules__/*/installed".to_owned()];
+    validate_paths(&paths)?;
+    for invalid in ["**", "**/**", "a*/b", "a/b**", "a/***"] {
+        assert!(validate_paths(&[invalid.to_owned()]).is_err(), "{invalid:?}");
+    }
+    // Literal paths keep their rule; wildcard paths may nest (the outer wins).
+    assert!(validate_paths(&["a/*".into(), "a/*".into()]).is_err());
+    validate_paths(&["a/*".into(), "a/*/b".into()])?;
+    let cache = Arc::new(
+        DirectoryCache::new(
+            DirectoryCacheConfig {
+                cache_root: make_temp_path("mount_patterns").into(),
+                ..Default::default()
+            },
+            make_cas_store(MemoryStore::new(&MemorySpec::default())).await,
+        )
+        .await?,
+    );
+    let eligible = |command: Command| {
+        InputMounts::for_command(cache.clone(), &paths, Path::new("/action"), &command).is_some()
+    };
+    // An output beside the install, or in another package, is fine.
+    assert!(eligible(Command {
+        working_directory: "apps/x".into(),
+        output_paths: vec![
+            "../../buck-out/v2/art/root/apps/x/__test__/pass".into(),
+            "../../buck-out/v2/art/root/apps/x/__node_modules__/313aacb9/other".into(),
+        ],
+        ..Default::default()
+    }));
+    // An output inside a selected install, or one holding it, is not.
+    for output in [
+        "buck-out/v2/art/root/apps/x/__node_modules__/313aacb9/installed/node_modules/.cache",
+        "buck-out/v2/art/root/apps/x/__node_modules__/313aacb9/installed",
+        "buck-out/v2/art/root/apps/x/__node_modules__/313aacb9",
+        // The install action's own output matches too: it runs without mounts.
+        "buck-out/v2/art/root/apps/x/__node_modules__/output_artifacts/installed",
+        "buck-out/v2/art/root",
+        "buck-out",
+        "",
+    ] {
+        assert!(
+            !eligible(Command {
+                output_paths: vec![output.into()],
+                ..Default::default()
+            }),
+            "{output}"
+        );
+    }
+    assert!(!eligible(Command {
+        working_directory: "buck-out/v2/art/root/web/__node_modules__/ab/installed/node_modules".into(),
+        ..Default::default()
+    }));
+    Ok(())
+}
+
+#[nativelink_test]
+async fn mount_pattern_selection_reads_only_the_way_down() -> Result<(), Error> {
+    use nativelink_worker::input_mounts::has_mountable_inputs;
+
+    let store = MemoryStore::new(&MemorySpec::default());
+    let node = |name: &str, directory: &ProtoDirectory| DirectoryNode {
+        name: name.into(),
+        digest: Some(proto_digest(directory).into()),
+    };
+    // The install's contents are deliberately absent: matching it must not read
+    // inside it.
+    let install = ProtoDirectory {
+        directories: vec![node("node_modules", &ProtoDirectory::default())],
+        ..Default::default()
+    };
+    let hashed = ProtoDirectory { directories: vec![node("installed", &install)], ..Default::default() };
+    let nm = ProtoDirectory { directories: vec![node("313aacb9", &hashed)], ..Default::default() };
+    let app = ProtoDirectory { directories: vec![node("__node_modules__", &nm)], ..Default::default() };
+    let apps = ProtoDirectory { directories: vec![node("x", &app)], ..Default::default() };
+    let art_root = ProtoDirectory { directories: vec![node("apps", &apps)], ..Default::default() };
+    let art = ProtoDirectory { directories: vec![node("root", &art_root)], ..Default::default() };
+    let iso = ProtoDirectory { directories: vec![node("art", &art)], ..Default::default() };
+    let buck_out = ProtoDirectory { directories: vec![node("v2", &iso)], ..Default::default() };
+    let root = ProtoDirectory {
+        directories: vec![node("buck-out", &buck_out), node("src", &ProtoDirectory::default())],
+        ..Default::default()
+    };
+    for directory in [&root, &buck_out, &iso, &art, &art_root, &apps, &app, &nm, &hashed] {
+        store
+            .update_oneshot(proto_digest(directory), directory.encode_to_vec().into())
+            .await?;
+    }
+    let digest = proto_digest(&root);
+    let cas = make_cas_store(store).await;
+    let found = |path: &str| has_mountable_inputs(&cas, digest, &[path.to_owned()], None);
+    assert!(found("buck-out/*/art/root/**/__node_modules__/*/installed").await?);
+    assert!(found("buck-out/*/art/root/apps/*/__node_modules__/*/installed").await?);
+    assert!(found("**/installed").await?);
+    assert!(!found("buck-out/*/art/root/**/__node_modules__/*/missing").await?);
+    assert!(!found("buck-out/*/art/root/*/__node_modules__/*/installed").await?);
+    Ok(())
+}
+
+#[nativelink_test]
 async fn mount_selection_requires_an_input_directory() -> Result<(), Error> {
     use nativelink_worker::input_mounts::has_mountable_inputs;
 
